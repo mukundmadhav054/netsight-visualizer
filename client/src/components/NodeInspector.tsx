@@ -3,10 +3,24 @@ import { selectNodeById, useGraphStore } from "../store/graphStore";
 import { kShortestPaths } from "../utils/pathfinding";
 import { Badge, Button, Card, EmptyState, Stat, TextInput } from "./DesignSystem";
 
-export default function NodeInspector({ nodeId }: { nodeId: string | null }) {
-  const node = useGraphStore(nodeId ? selectNodeById(nodeId) : () => undefined);
-  const nodes = useGraphStore((s) => s.nodes);
-  const links = useGraphStore((s) => s.links);
+export default function NodeInspector({
+  nodeId,
+  onRemoteFault,
+  onRemoteRecover
+}: {
+  nodeId: string | null;
+  onRemoteFault?: (id: string) => void;
+  onRemoteRecover?: (id: string) => void;
+}) {
+  const liveNode = useGraphStore(nodeId ? selectNodeById(nodeId) : () => undefined);
+  const liveNodes = useGraphStore((s) => s.nodes);
+  const liveLinks = useGraphStore((s) => s.links);
+  const timeline = useGraphStore((s) => s.timeline);
+  const replayIndex = useGraphStore((s) => s.replayIndex);
+  const frame = replayIndex !== null ? timeline[replayIndex] : undefined;
+  const nodes = frame ? frame.nodes : liveNodes;
+  const links = frame ? frame.links : liveLinks;
+  const node = nodeId && frame ? frame.nodes[nodeId] : liveNode;
   const selectNode = useGraphStore((s) => s.selectNode);
   const setNodeStatus = useGraphStore((s) => s.setNodeStatus);
   const toggleBlastFault = useGraphStore((s) => s.toggleBlastFault);
@@ -71,14 +85,14 @@ export default function NodeInspector({ nodeId }: { nodeId: string | null }) {
         <Button
           variant="danger"
           ariaLabel="Simulate node failure"
-          onClick={() => setNodeStatus(node.id, "down")}
+          onClick={() => { setNodeStatus(node.id, "down"); onRemoteFault?.(node.id); }}
         >
           Fail node
         </Button>
         <Button
           variant="secondary"
           ariaLabel="Recover node"
-          onClick={() => setNodeStatus(node.id, "healthy")}
+          onClick={() => { setNodeStatus(node.id, "healthy"); onRemoteRecover?.(node.id); }}
         >
           Recover
         </Button>

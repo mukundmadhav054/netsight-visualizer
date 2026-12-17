@@ -4,13 +4,18 @@ import { Card, EmptyState, Progress } from "./DesignSystem";
 
 /** Multi-series SVG telemetry chart powered by the live 60-tick ring buffer. */
 export default function TelemetryGraph({ nodeId }: { nodeId: string | null }) {
-  const node = useGraphStore(nodeId ? selectNodeById(nodeId) : () => undefined);
+  const liveNode = useGraphStore(nodeId ? selectNodeById(nodeId) : () => undefined);
   const series = useGraphStore((s) => (nodeId ? s.history[nodeId] ?? [] : []));
+  const timeline = useGraphStore((s) => s.timeline);
+  const replayIndex = useGraphStore((s) => s.replayIndex);
+  const frame = replayIndex !== null ? timeline[replayIndex] : undefined;
+  const node = nodeId && frame ? frame.nodes[nodeId] : liveNode;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const samples = useMemo(() => {
     if (!node) return [];
-    if (series.length >= 2) return series;
+    const scoped = frame ? series.filter((p) => p.seq <= frame.seq) : series;
+    if (scoped.length >= 2) return scoped;
     return [
       {
         seq: 0,
@@ -27,7 +32,7 @@ export default function TelemetryGraph({ nodeId }: { nodeId: string | null }) {
         status: node.status
       }
     ];
-  }, [node, series]);
+  }, [node, series, frame]);
 
   if (!node) {
     return (

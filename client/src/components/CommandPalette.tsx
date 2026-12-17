@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useGraphStore } from "../store/graphStore";
 
 export default function CommandPalette() {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const open = useGraphStore((s) => s.commandPaletteOpen);
   const setOpen = useGraphStore((s) => s.setCommandPaletteOpen);
   const nodes = useGraphStore((s) => s.nodes);
@@ -11,7 +13,32 @@ export default function CommandPalette() {
   const [query, setQuery] = useState("");
 
   useEffect(() => {
+    if (open) {
+      prevFocusRef.current = document.activeElement as HTMLElement | null;
+    } else if (prevFocusRef.current) {
+      prevFocusRef.current.focus();
+      prevFocusRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && useGraphStore.getState().commandPaletteOpen && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>("input, button, [tabindex]:not([tabindex='-1'])")
+        );
+        if (focusables.length > 0) {
+          const first = focusables[0]!;
+          const last = focusables[focusables.length - 1]!;
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setOpen(!useGraphStore.getState().commandPaletteOpen);
@@ -43,6 +70,7 @@ export default function CommandPalette() {
       onClick={() => setOpen(false)}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-3 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >

@@ -43,6 +43,20 @@ wss.on("connection", (ws: WebSocket) => {
           seq += 1;
           broadcastDelta(wss, seq, [node], touchedLinks, clientCursors);
         }
+      } else if (msg.type === "sim:recover" && typeof msg.targetId === "string") {
+        const node = topo.nodes.find((n) => n.id === msg.targetId);
+        if (node) {
+          node.status = "healthy";
+          node.updatedAt = Date.now();
+          const touchedLinks = topo.links.filter((l) => l.source === node.id || l.target === node.id);
+          for (const l of touchedLinks) {
+            const otherId = l.source === node.id ? l.target : l.source;
+            const other = topo.nodes.find((n) => n.id === otherId);
+            if (!other || other.status !== "down") l.status = "up";
+          }
+          seq += 1;
+          broadcastDelta(wss, seq, [node], touchedLinks, clientCursors);
+        }
       } else if (msg.type === "sim:reset") {
         topo = generateTopology(520, 42);
         seq += 1;
@@ -51,7 +65,7 @@ wss.on("connection", (ws: WebSocket) => {
             cur.nodes.clear();
             cur.links.clear();
             const full = diffDelta(seq, topo.nodes, topo.links, cur);
-            client.send(JSON.stringify({ type: "snapshot", delta: full }));
+            client.send(JSON.stringify({ type: "snapshot", resetFaults: true, delta: full }));
           }
         }
       }

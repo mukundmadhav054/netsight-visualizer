@@ -77,8 +77,8 @@ export default function App() {
         <main className="relative grid flex-1 gap-3 p-3 lg:grid-cols-[240px_1fr_320px]">
           <aside aria-label="Filters and Blast Radius" className="z-10">
             <BlastRadiusPanel
-              onRemoteFault={(targetId) => sendCommand({ type: "sim:fault", targetId })}
-              onRemoteReset={() => sendCommand({ type: "sim:reset" })}
+              onRemoteFault={(targetId) => status === "open" && sendCommand({ type: "sim:fault", targetId })}
+              onRemoteReset={() => status === "open" && sendCommand({ type: "sim:reset" })}
             />
           </aside>
 
@@ -90,7 +90,11 @@ export default function App() {
           </section>
 
           <aside aria-label="Node Inspector and Telemetry" className="z-10 flex flex-col gap-3">
-            <NodeInspector nodeId={selectedNodeId} />
+            <NodeInspector
+              nodeId={selectedNodeId}
+              onRemoteFault={(targetId) => status === "open" && sendCommand({ type: "sim:fault", targetId })}
+              onRemoteRecover={(targetId) => status === "open" && sendCommand({ type: "sim:recover", targetId })}
+            />
             <TelemetryGraph nodeId={selectedNodeId} />
           </aside>
         </main>

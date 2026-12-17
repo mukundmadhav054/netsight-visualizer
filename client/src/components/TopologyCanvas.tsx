@@ -258,14 +258,18 @@ function CanvasEdgeOverlay({
 
 function FocusController({ nodes }: { nodes: Record<string, TopoNode> }) {
   const focusReq = useGraphStore((s) => s.focusNodeRequest);
+  const clearFocusRequest = useGraphStore((s) => s.clearFocusRequest);
+  const handledNonceRef = useRef<number | null>(null);
   const { setCenter } = useReactFlow();
 
   useEffect(() => {
-    if (!focusReq) return;
+    if (!focusReq || handledNonceRef.current === focusReq.nonce) return;
     const node = nodes[focusReq.id];
     if (!node) return;
+    handledNonceRef.current = focusReq.nonce;
     setCenter(node.x + 40, node.y + 30, { zoom: 1.15, duration: 450 });
-  }, [focusReq, nodes, setCenter]);
+    clearFocusRequest();
+  }, [focusReq, nodes, setCenter, clearFocusRequest]);
 
   return null;
 }
@@ -383,24 +387,34 @@ export default function TopologyCanvas({ dark = true }: { dark?: boolean }) {
 
   const flowEdges: Edge[] = useMemo(() => {
     if (edgeRenderMode !== "svg") return [];
-    return Object.values(linksById).map((l) => ({
-      id: l.id,
-      source: l.source,
-      target: l.target,
-      animated: l.status === "up" && (l.utilization > 0.7 || pathSet.primary.has(l.id)),
-      style: {
-        stroke:
-          l.status === "down"
+    return Object.values(linksById).map((l) => {
+      const a = nodesById[l.source];
+      const b = nodesById[l.target];
+      const isDown =
+        l.status === "down" ||
+        a?.status === "down" ||
+        b?.status === "down" ||
+        failedSet.has(l.source) ||
+        failedSet.has(l.target);
+      return {
+        id: l.id,
+        source: l.source,
+        target: l.target,
+        animated: !isDown && (l.utilization > 0.7 || pathSet.primary.has(l.id)),
+        style: {
+          stroke: isDown
             ? "#ef4444"
             : pathSet.primary.has(l.id)
               ? "#22d3ee"
               : pathSet.backup.has(l.id)
                 ? "#fbbf24"
                 : "#38bdf8",
-        strokeWidth: 1 + l.utilization * 2.5
-      }
-    }));
-  }, [edgeRenderMode, linksById, pathSet]);
+          strokeDasharray: isDown ? "6 4" : undefined,
+          strokeWidth: isDown ? 2.2 : 1 + l.utilization * 2.5
+        }
+      };
+    });
+  }, [edgeRenderMode, linksById, nodesById, failedSet, pathSet]);
 
   return (
     <div

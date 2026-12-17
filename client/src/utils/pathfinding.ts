@@ -177,7 +177,6 @@ export function kShortestPaths(
   seenSignatures.add(primary.path.join("->"));
 
   for (const linkId of primary.linkIds) {
-    if (results.length >= k) break;
     const altFailedLinks = new Set(failedLinks);
     altFailedLinks.add(linkId);
     const alt = dijkstraPath(nodes, links, from, to, failedNodes, altFailedLinks);
@@ -189,7 +188,7 @@ export function kShortestPaths(
       }
     }
   }
-  return results.sort((a, b) => a.cost - b.cost);
+  return results.sort((a, b) => a.cost - b.cost).slice(0, k);
 }
 
 export interface BlastRadiusReport {
@@ -247,9 +246,12 @@ export function computeBlastRadius(
     if (!reachable.has(n.id)) {
       orphanedNodeIds.push(n.id);
     } else if (n.kind === "switch") {
-      const lostUplink = Object.values(links).some(
-        (l) => (l.source === n.id || l.target === n.id) && (failedSet.has(l.source) || failedSet.has(l.target))
-      );
+      const lostUplink = Object.values(links).some((l) => {
+        if (l.source !== n.id && l.target !== n.id) return false;
+        const peerId = l.source === n.id ? l.target : l.source;
+        const peer = nodes[peerId];
+        return peer?.kind === "router" && (failedSet.has(peerId) || peer.status === "down");
+      });
       if (lostUplink) ecmpProtectedCount += 1;
     }
   }

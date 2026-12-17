@@ -128,6 +128,8 @@ interface GraphState {
   upsertLinks: (links: TopoLink[]) => void;
   removeLinks: (ids: string[]) => void;
   applyDelta: (delta: GraphDelta) => boolean;
+  replaceSnapshot: (delta: GraphDelta, resetFaults?: boolean) => void;
+  clearFocusRequest: () => void;
   applyNodeChanges: (changes: NodeChange[]) => void;
   selectNode: (id: string | null) => void;
   setRouteTarget: (id: string | null) => void;
@@ -367,6 +369,25 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   setWsRtt: (wsRttMs) => set({ wsRttMs }),
   setEdgeRenderMode: (edgeRenderMode) => set({ edgeRenderMode }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  replaceSnapshot: (delta, resetFaults = false) =>
+    set((s) => {
+      const nodes: Record<string, TopoNode> = {};
+      const links: Record<string, TopoLink> = {};
+      for (const n of delta.nodesUpsert ?? []) {
+        const prev = s.nodes[n.id];
+        nodes[n.id] = prev ? { ...n, width: prev.width, height: prev.height } : n;
+      }
+      for (const l of delta.linksUpsert ?? []) {
+        links[l.id] = l;
+      }
+      return {
+        nodes,
+        links,
+        lastSeq: delta.seq,
+        blastFaultIds: resetFaults ? [] : s.blastFaultIds
+      };
+    }),
+  clearFocusRequest: () => set({ focusNodeRequest: null }),
   requestFocusNode: (id) =>
     set({ selectedNodeId: id, focusNodeRequest: { id, nonce: Date.now() } }),
 

@@ -18,6 +18,7 @@ export function backoff(attempt: number, baseMs = 250, maxMs = 15000): number {
 export function useTopologyStream(url: string, opts: StreamOptions = {}) {
   const { flushIntervalMs = 200, baseDelayMs = 250, maxDelayMs = 15000 } = opts;
   const applyDelta = useGraphStore((s) => s.applyDelta);
+  const replaceSnapshot = useGraphStore((s) => s.replaceSnapshot);
   const setWsRtt = useGraphStore((s) => s.setWsRtt);
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [buffered, setBuffered] = useState(0);
@@ -85,10 +86,16 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
             }
             return;
           }
-          if ((msg.type === "snapshot" || msg.type === "delta") && msg.delta) {
+          if (msg.type === "snapshot" && msg.delta) {
+            bufferRef.current = [];
+            setBuffered(0);
+            replaceSnapshot(msg.delta, Boolean((msg as { resetFaults?: boolean }).resetFaults));
+          } else if (msg.type === "delta" && msg.delta) {
+            if (bufferRef.current.length >= 200) {
+              bufferRef.current.splice(0, bufferRef.current.length - 199);
+            }
             bufferRef.current.push(msg.delta);
             setBuffered(bufferRef.current.length);
-            if (msg.type === "snapshot") flush();
           }
         } catch {
           // Ignore malformed WS frames.
