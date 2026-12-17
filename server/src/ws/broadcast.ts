@@ -9,12 +9,20 @@ export interface Delta {
   linksRemove?: string[];
 }
 
-interface LastSent {
+export interface LastSent {
   nodes: Map<string, string>;
   links: Map<string, string>;
 }
 
-const fp = (v: unknown): string => JSON.stringify(v);
+const fpNode = (n: SimNode): string =>
+  `${n.status}|${n.load}|${n.latencyMs}|${n.x}|${n.y}|${n.updatedAt}`;
+
+const fpLink = (l: SimLink): string =>
+  `${l.status}|${l.utilization}|${l.latencyMs}|${l.weight}`;
+
+export function createCursor(): LastSent {
+  return { nodes: new Map(), links: new Map() };
+}
 
 /**
  * Delta compression: only fields that changed since the last broadcast for
@@ -28,7 +36,7 @@ export function diffDelta(
 ): Delta {
   const nodesUpsert: SimNode[] = [];
   for (const n of nodes) {
-    const key = fp(n);
+    const key = fpNode(n);
     if (last.nodes.get(n.id) !== key) {
       last.nodes.set(n.id, key);
       nodesUpsert.push(n);
@@ -36,7 +44,7 @@ export function diffDelta(
   }
   const linksUpsert: SimLink[] = [];
   for (const l of links) {
-    const key = fp(l);
+    const key = fpLink(l);
     if (last.links.get(l.id) !== key) {
       last.links.set(l.id, key);
       linksUpsert.push(l);
@@ -55,10 +63,25 @@ export function startHeartbeat(wss: WebSocketServer, intervalMs = 15000): NodeJS
   }, intervalMs);
 }
 
-export function broadcastDelta(wss: WebSocketServer, delta: Delta): void {
-  const payload = JSON.stringify({ type: "delta", delta });
+export function broadcastDelta(
+  wss: WebSocketServer,
+  seq: number,
+  changedNodes: SimNode[],
+  changedLinks: SimLink[],
+  cursors: Map<WebSocket, LastSent>
+): void {
   for (const client of wss.clients) {
     const ws = client as WebSocket;
-    if (ws.readyState === ws.OPEN) ws.send(payload);
+    if (ws.readyState !== ws.OPEN) continue;
+    let cursor = cursors.get(ws);
+    if (!cursor) {
+      cursor = createCursor();
+      cursors.set(ws, cursor);
+    }
+    const delta = diffDelta(seq, changedNodes, changedLinks, cursor);
+    if ((delta.nodesUpsert?.length ?? 0) === 0 && (delta.linksUpsert?.length ?? 0) === 0) {
+      continue;
+    }
+    ws.send(JSON.stringify({ type: "delta", delta }));
   }
 }

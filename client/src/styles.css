@@ -7,7 +7,12 @@
 }
 
 body {
-  @apply bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  @apply bg-slate-100 text-slate-900 dark:bg-[#020617] dark:text-slate-100 antialiased;
+}
+
+.noc-grid-bg {
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .react-flow__node:focus {

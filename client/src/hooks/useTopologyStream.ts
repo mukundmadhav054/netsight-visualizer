@@ -1,52 +1,49 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useGraphStore, type GraphDelta } from "../store/graphStore";
 
 export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
 
-interface Options {
-  /** Base delay for exponential backoff (ms). */
+export interface StreamOptions {
+  flushIntervalMs?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
-  /** Flush buffered packets at most this often (ms). */
-  flushIntervalMs?: number;
 }
 
-function backoff(attempt: number, base: number, max: number): number {
-  const jitter = Math.random() * 250;
-  return Math.min(max, base * 2 ** attempt) + jitter;
+export function backoff(attempt: number, baseMs = 250, maxMs = 15000): number {
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
+  const jitter = Math.random() * 0.25 * exp;
+  return Math.round(exp + jitter);
 }
 
-/**
- * Resilient topology stream hook.
- * - Auto-reconnects with exponential backoff + jitter.
- * - Buffers incoming delta packets and flushes them on an interval so a
- *   500-node burst never triggers 500 synchronous store writes / renders.
- * - Drops stale packets via the store's sequence guard.
- */
-export function useTopologyStream(url: string, opts: Options = {}) {
-  const { baseDelayMs = 1000, maxDelayMs = 30000, flushIntervalMs = 250 } = opts;
+export function useTopologyStream(url: string, opts: StreamOptions = {}) {
+  const { flushIntervalMs = 200, baseDelayMs = 250, maxDelayMs = 15000 } = opts;
+  const applyDelta = useGraphStore((s) => s.applyDelta);
+  const setWsRtt = useGraphStore((s) => s.setWsRtt);
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [buffered, setBuffered] = useState(0);
+  const bufferRef = useRef<GraphDelta[]>([]);
   const attemptRef = useRef(0);
-  const wsRef = useRef<WebSocket | null>(null);
-  const queueRef = useRef<GraphDelta[]>([]);
   const timerRef = useRef<number | null>(null);
+  const pingRef = useRef<number | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const closedRef = useRef(false);
+
+  const sendCommand = useCallback((payload: Record<string, unknown>) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+    }
+  }, []);
 
   useEffect(() => {
     closedRef.current = false;
 
     const flush = () => {
-      const batch = queueRef.current.splice(0, queueRef.current.length);
-      if (batch.length === 0) {
-        setBuffered(0);
-        return;
-      }
-      // Oldest-first so the seq guard keeps ordering deterministic.
+      if (useGraphStore.getState().isPaused) return;
+      if (bufferRef.current.length === 0) return;
+      const batch = bufferRef.current.splice(0, bufferRef.current.length);
       batch.sort((a, b) => a.seq - b.seq);
-      const applyDelta = useGraphStore.getState().applyDelta;
       for (const d of batch) applyDelta(d);
-      setBuffered(queueRef.current.length);
+      setBuffered(0);
     };
 
     const connect = () => {
@@ -64,26 +61,54 @@ export function useTopologyStream(url: string, opts: Options = {}) {
       ws.onopen = () => {
         attemptRef.current = 0;
         setStatus("open");
+        ws.send(JSON.stringify({ type: "ping", clientTs: Date.now() }));
+        if (pingRef.current !== null) window.clearInterval(pingRef.current);
+        pingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping", clientTs: Date.now() }));
+          }
+        }, 4000);
       };
-      ws.onmessage = (ev: MessageEvent) => {
+
+      ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(String(ev.data)) as
-            | { type: "delta"; delta: GraphDelta }
-            | { type: "snapshot"; delta: GraphDelta }
-            | { type: "heartbeat"; ts: number };
-          if (msg.type === "heartbeat") return;
-          queueRef.current.push(msg.delta);
-          setBuffered(queueRef.current.length);
+          const msg = JSON.parse(String(ev.data)) as {
+            type?: string;
+            delta?: GraphDelta;
+            clientTs?: number;
+            ts?: number;
+          };
+          if (msg.type === "pong") {
+            const origin = typeof msg.clientTs === "number" ? msg.clientTs : msg.ts;
+            if (typeof origin === "number") {
+              setWsRtt(Math.max(1, Math.round(Date.now() - origin)));
+            }
+            return;
+          }
+          if ((msg.type === "snapshot" || msg.type === "delta") && msg.delta) {
+            bufferRef.current.push(msg.delta);
+            setBuffered(bufferRef.current.length);
+            if (msg.type === "snapshot") flush();
+          }
         } catch {
-          // Ignore malformed packets; stream stays alive.
+          // Ignore malformed WS frames.
         }
       };
+
+      ws.onclose = () => {
+        if (pingRef.current !== null) {
+          window.clearInterval(pingRef.current);
+          pingRef.current = null;
+        }
+        if (closedRef.current) {
+          setStatus("closed");
+          return;
+        }
+        schedule();
+      };
+
       ws.onerror = () => {
         ws.close();
-      };
-      ws.onclose = () => {
-        if (!closedRef.current) schedule();
-        else setStatus("closed");
       };
     };
 
@@ -102,11 +127,11 @@ export function useTopologyStream(url: string, opts: Options = {}) {
     return () => {
       closedRef.current = true;
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (pingRef.current !== null) window.clearInterval(pingRef.current);
       wsRef.current?.close();
     };
-    // Reconnect only when the URL changes; options are startup config.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
-  return { status, buffered };
+  return { status, buffered, sendCommand };
 }
