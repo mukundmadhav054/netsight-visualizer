@@ -27,7 +27,6 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
   const timerRef = useRef<number | null>(null);
   const pingRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const closedRef = useRef(false);
 
   const sendCommand = useCallback((payload: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -36,9 +35,12 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
   }, []);
 
   useEffect(() => {
-    closedRef.current = false;
+    let active = true;
+    let retryTimer: number | null = null;
+    let resyncPending = false;
 
     const flush = () => {
+      if (!active) return;
       if (useGraphStore.getState().isPaused) return;
       if (bufferRef.current.length === 0) return;
       const batch = bufferRef.current.splice(0, bufferRef.current.length);
@@ -47,8 +49,20 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
       setBuffered(0);
     };
 
+    const schedule = () => {
+      if (!active) return;
+      const delay = backoff(attemptRef.current, baseDelayMs, maxDelayMs);
+      attemptRef.current += 1;
+      setStatus("reconnecting");
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (active) connect();
+      }, delay);
+    };
+
     const connect = () => {
-      if (closedRef.current) return;
+      if (!active) return;
       setStatus(attemptRef.current === 0 ? "connecting" : "reconnecting");
       let ws: WebSocket;
       try {
@@ -60,24 +74,32 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!active) {
+          ws.close();
+          return;
+        }
         attemptRef.current = 0;
+        resyncPending = false;
         setStatus("open");
         ws.send(JSON.stringify({ type: "ping", clientTs: Date.now() }));
         if (pingRef.current !== null) window.clearInterval(pingRef.current);
         pingRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (active && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ping", clientTs: Date.now() }));
           }
         }, 4000);
       };
 
       ws.onmessage = (ev) => {
+        if (!active) return;
         try {
           const msg = JSON.parse(String(ev.data)) as {
             type?: string;
             delta?: GraphDelta;
             clientTs?: number;
             ts?: number;
+            resetFaults?: boolean;
+            resetGeneration?: number;
           };
           if (msg.type === "pong") {
             const origin = typeof msg.clientTs === "number" ? msg.clientTs : msg.ts;
@@ -87,12 +109,21 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
             return;
           }
           if (msg.type === "snapshot" && msg.delta) {
+            resyncPending = false;
             bufferRef.current = [];
             setBuffered(0);
-            replaceSnapshot(msg.delta, Boolean((msg as { resetFaults?: boolean }).resetFaults));
+            replaceSnapshot(msg.delta, Boolean(msg.resetFaults), msg.resetGeneration);
           } else if (msg.type === "delta" && msg.delta) {
             if (bufferRef.current.length >= 200) {
-              bufferRef.current.splice(0, bufferRef.current.length - 199);
+              if (!resyncPending) {
+                resyncPending = true;
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: "resync" }));
+                } else {
+                  ws.close();
+                }
+              }
+              return;
             }
             bufferRef.current.push(msg.delta);
             setBuffered(bufferRef.current.length);
@@ -103,36 +134,26 @@ export function useTopologyStream(url: string, opts: StreamOptions = {}) {
       };
 
       ws.onclose = () => {
+        if (!active) return;
         if (pingRef.current !== null) {
           window.clearInterval(pingRef.current);
           pingRef.current = null;
-        }
-        if (closedRef.current) {
-          setStatus("closed");
-          return;
         }
         schedule();
       };
 
       ws.onerror = () => {
+        if (!active) return;
         ws.close();
       };
-    };
-
-    const schedule = () => {
-      const delay = backoff(attemptRef.current, baseDelayMs, maxDelayMs);
-      attemptRef.current += 1;
-      setStatus("reconnecting");
-      window.setTimeout(() => {
-        if (!closedRef.current) connect();
-      }, delay);
     };
 
     connect();
     timerRef.current = window.setInterval(flush, flushIntervalMs);
 
     return () => {
-      closedRef.current = true;
+      active = false;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       if (pingRef.current !== null) window.clearInterval(pingRef.current);
       wsRef.current?.close();

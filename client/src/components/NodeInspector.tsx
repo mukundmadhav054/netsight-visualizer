@@ -24,6 +24,7 @@ export default function NodeInspector({
   const selectNode = useGraphStore((s) => s.selectNode);
   const setNodeStatus = useGraphStore((s) => s.setNodeStatus);
   const toggleBlastFault = useGraphStore((s) => s.toggleBlastFault);
+  const removeBlastFault = useGraphStore((s) => s.removeBlastFault);
   const blastFaultIds = useGraphStore((s) => s.blastFaultIds);
   const setRouteTarget = useGraphStore((s) => s.setRouteTarget);
   const [target, setTarget] = useState("");
@@ -92,7 +93,7 @@ export default function NodeInspector({
         <Button
           variant="secondary"
           ariaLabel="Recover node"
-          onClick={() => { setNodeStatus(node.id, "healthy"); onRemoteRecover?.(node.id); }}
+          onClick={() => { setNodeStatus(node.id, "healthy"); removeBlastFault(node.id); onRemoteRecover?.(node.id); }}
         >
           Recover
         </Button>

@@ -10,8 +10,13 @@ export default function BlastRadiusPanel({
   onRemoteFault?: (id: string) => void;
   onRemoteReset?: () => void;
 }) {
-  const nodes = useGraphStore((s) => s.nodes);
-  const links = useGraphStore((s) => s.links);
+  const liveNodes = useGraphStore((s) => s.nodes);
+  const liveLinks = useGraphStore((s) => s.links);
+  const timeline = useGraphStore((s) => s.timeline);
+  const replayIndex = useGraphStore((s) => s.replayIndex);
+  const frame = replayIndex !== null ? timeline[replayIndex] : undefined;
+  const nodes = frame ? frame.nodes : liveNodes;
+  const links = frame ? frame.links : liveLinks;
   const statusFilter = useGraphStore((s) => s.statusFilter);
   const setStatusFilter = useGraphStore((s) => s.setStatusFilter);
   const blastFaultIds = useGraphStore((s) => s.blastFaultIds);
@@ -41,6 +46,7 @@ export default function BlastRadiusPanel({
 
   const filters: { key: StatusFilter; label: string; count: number }[] = [
     { key: "all", label: "All", count: counts.all },
+    { key: "healthy", label: "Healthy", count: counts.healthy },
     { key: "degraded", label: "Degraded", count: counts.degraded },
     { key: "down", label: "Down", count: counts.down }
   ];

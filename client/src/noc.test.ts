@@ -83,4 +83,54 @@ describe("Ring-buffer telemetry & DVR Time-Travel", () => {
     st.setReplayIndex(12);
     expect(useGraphStore.getState().replayIndex).toBe(12);
   });
+
+
+  it("tracks hasIncident across healthy updates and handles snapshot telemetry/resetGeneration", () => {
+    const s = useGraphStore.getState();
+    s.setEdgeRenderMode("svg");
+    s.toggleBlastFault("core-2");
+    s.applyDelta({
+      seq: 1,
+      nodesUpsert: [
+        mkNode("core-0", "router", "down"),
+        mkNode("sw-000", "switch", "healthy")
+      ]
+    });
+    s.applyDelta({
+      seq: 2,
+      nodesUpsert: [{ ...mkNode("sw-000", "switch", "healthy"), load: 0.9 }]
+    });
+    const tl = useGraphStore.getState().timeline;
+    expect(tl[tl.length - 1]?.hasIncident).toBe(true);
+
+    // Same-generation snapshot retains blastFaultIds and records snapshot telemetry/frame
+    s.replaceSnapshot(
+      { seq: 5, nodesUpsert: [mkNode("core-0", "router", "healthy")] },
+      false,
+      0
+    );
+    expect(useGraphStore.getState().blastFaultIds).toEqual(["core-2"]);
+    const hist = useGraphStore.getState().history["core-0"] ?? [];
+    expect(hist[hist.length - 1]?.seq).toBe(5);
+
+    // Changed resetGeneration clears stale blastFaultIds, and regression clears prior replay frames
+    s.replaceSnapshot(
+      { seq: 0, nodesUpsert: [mkNode("core-0", "router", "healthy")] },
+      false,
+      1
+    );
+    expect(useGraphStore.getState().blastFaultIds).toEqual([]);
+    expect(useGraphStore.getState().timeline).toHaveLength(1);
+
+    // Removing a single blast fault preserves others
+    s.toggleBlastFault("core-0");
+    s.toggleBlastFault("core-1");
+    s.removeBlastFault("core-0");
+    expect(useGraphStore.getState().blastFaultIds).toEqual(["core-1"]);
+
+    // reset() resets edgeRenderMode back to canvas
+    s.reset();
+    expect(useGraphStore.getState().edgeRenderMode).toBe("canvas");
+  });
+
 });

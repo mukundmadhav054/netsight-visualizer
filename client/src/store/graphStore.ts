@@ -122,13 +122,15 @@ interface GraphState {
   edgeRenderMode: EdgeRenderMode;
   commandPaletteOpen: boolean;
   focusNodeRequest: { id: string; nonce: number } | null;
+  resetGeneration: number | null;
 
   upsertNodes: (nodes: TopoNode[]) => void;
   removeNodes: (ids: string[]) => void;
   upsertLinks: (links: TopoLink[]) => void;
   removeLinks: (ids: string[]) => void;
   applyDelta: (delta: GraphDelta) => boolean;
-  replaceSnapshot: (delta: GraphDelta, resetFaults?: boolean) => void;
+  replaceSnapshot: (delta: GraphDelta, resetFaults?: boolean, resetGeneration?: number) => void;
+  removeBlastFault: (id: string) => void;
   clearFocusRequest: () => void;
   applyNodeChanges: (changes: NodeChange[]) => void;
   selectNode: (id: string | null) => void;
@@ -164,6 +166,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   edgeRenderMode: "canvas",
   commandPaletteOpen: false,
   focusNodeRequest: null,
+  resetGeneration: null,
 
   upsertNodes: (nodes) =>
     set((s) => {
@@ -218,7 +221,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       let nodes = s.nodes;
       let links = s.links;
       let history = s.history;
-      let hasIncident = false;
 
       if (delta.nodesUpsert !== undefined && delta.nodesUpsert.length > 0) {
         let next: Record<string, TopoNode> | null = null;
@@ -229,7 +231,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           if (merged !== cur) {
             if (!next) next = { ...nodes };
             next[n.id] = merged;
-            if (merged.status !== "healthy") hasIncident = true;
             if (!nextHist) nextHist = { ...history };
             const prevSeries = nextHist[n.id] ?? [];
             const point: TelemetryPoint = {
@@ -267,7 +268,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           if (merged !== cur) {
             if (!next) next = { ...links };
             next[l.id] = merged;
-            if (merged.status === "down") hasIncident = true;
           }
         }
         if (next) links = next;
@@ -283,6 +283,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       }
 
       if (nodes === s.nodes && links === s.links) return { lastSeq: delta.seq };
+
+      const hasIncident =
+        Object.values(nodes).some((n) => n.status !== "healthy") ||
+        Object.values(links).some((l) => l.status === "down");
 
       const frame: TimelineFrame = {
         seq: delta.seq,
@@ -357,6 +361,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       };
     }),
 
+  removeBlastFault: (id) =>
+    set((s) => ({
+      blastFaultIds: s.blastFaultIds.filter((x) => x !== id)
+    })),
+
   clearBlastFaults: () => set({ blastFaultIds: [] }),
 
   setPaused: (isPaused) =>
@@ -369,7 +378,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   setWsRtt: (wsRttMs) => set({ wsRttMs }),
   setEdgeRenderMode: (edgeRenderMode) => set({ edgeRenderMode }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
-  replaceSnapshot: (delta, resetFaults = false) =>
+  replaceSnapshot: (delta, resetFaults = false, resetGeneration) =>
     set((s) => {
       const nodes: Record<string, TopoNode> = {};
       const links: Record<string, TopoLink> = {};
@@ -380,11 +389,73 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       for (const l of delta.linksUpsert ?? []) {
         links[l.id] = l;
       }
+
+      const seqRegressed = s.lastSeq >= 0 && delta.seq < s.lastSeq;
+      const shouldResetHistory = resetFaults || seqRegressed;
+      const baseHistory: Record<string, TelemetryPoint[]> = shouldResetHistory ? {} : { ...s.history };
+      const baseTimeline: TimelineFrame[] = shouldResetHistory ? [] : [...s.timeline];
+
+      for (const n of Object.values(nodes)) {
+        const prevSeries = baseHistory[n.id] ?? [];
+        const point: TelemetryPoint = {
+          seq: delta.seq,
+          ts: n.updatedAt || Date.now(),
+          load: n.load,
+          latencyMs: n.latencyMs ?? Math.round(8 + n.load * 35),
+          status: n.status
+        };
+        const lastPt = prevSeries[prevSeries.length - 1];
+        if (lastPt && lastPt.seq === point.seq) {
+          baseHistory[n.id] = [...prevSeries.slice(0, -1), point];
+        } else {
+          baseHistory[n.id] =
+            prevSeries.length >= MAX_HISTORY_POINTS
+              ? [...prevSeries.slice(1), point]
+              : [...prevSeries, point];
+        }
+      }
+
+      const hasIncident =
+        Object.values(nodes).some((n) => n.status !== "healthy") ||
+        Object.values(links).some((l) => l.status === "down");
+      const frame: TimelineFrame = {
+        seq: delta.seq,
+        ts: Date.now(),
+        hasIncident,
+        nodes,
+        links
+      };
+      let timeline = baseTimeline;
+      const lastFrame = timeline[timeline.length - 1];
+      if (lastFrame && lastFrame.seq === frame.seq) {
+        timeline = [...timeline.slice(0, -1), frame];
+      } else {
+        timeline =
+          timeline.length >= MAX_TIMELINE_FRAMES
+            ? [...timeline.slice(1), frame]
+            : [...timeline, frame];
+      }
+
+      const generationChanged =
+        resetGeneration !== undefined &&
+        s.resetGeneration !== null &&
+        resetGeneration !== s.resetGeneration;
+      const clearFaults = resetFaults || generationChanged;
+      const nextReplayIndex = shouldResetHistory
+        ? s.isPaused
+          ? Math.max(0, timeline.length - 1)
+          : null
+        : s.replayIndex;
+
       return {
         nodes,
         links,
+        history: baseHistory,
+        timeline,
+        replayIndex: nextReplayIndex,
         lastSeq: delta.seq,
-        blastFaultIds: resetFaults ? [] : s.blastFaultIds
+        blastFaultIds: clearFaults ? [] : s.blastFaultIds,
+        resetGeneration: resetGeneration ?? s.resetGeneration
       };
     }),
   clearFocusRequest: () => set({ focusNodeRequest: null }),
@@ -406,8 +477,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       kindFilter: "all",
       blastFaultIds: [],
       wsRttMs: null,
+      edgeRenderMode: "canvas",
       commandPaletteOpen: false,
-      focusNodeRequest: null
+      focusNodeRequest: null,
+      resetGeneration: null
     })
 }));
 

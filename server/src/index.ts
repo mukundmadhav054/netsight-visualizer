@@ -8,6 +8,7 @@ const PORT = Number(process.env.PORT ?? 4001);
 let topo = generateTopology(520, 42);
 const rand = mulberry32(1337);
 let seq = 0;
+let resetGeneration = 0;
 
 const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   if (req.url === "/healthz") {
@@ -26,7 +27,7 @@ wss.on("connection", (ws: WebSocket) => {
   const cursor = createCursor();
   clientCursors.set(ws, cursor);
   const snapshot = diffDelta(seq, topo.nodes, topo.links, cursor);
-  ws.send(JSON.stringify({ type: "snapshot", delta: snapshot }));
+  ws.send(JSON.stringify({ type: "snapshot", resetGeneration, delta: snapshot }));
 
   ws.on("message", (raw) => {
     try {
@@ -60,14 +61,20 @@ wss.on("connection", (ws: WebSocket) => {
       } else if (msg.type === "sim:reset") {
         topo = generateTopology(520, 42);
         seq += 1;
+        resetGeneration += 1;
         for (const [client, cur] of clientCursors.entries()) {
           if (client.readyState === client.OPEN) {
             cur.nodes.clear();
             cur.links.clear();
             const full = diffDelta(seq, topo.nodes, topo.links, cur);
-            client.send(JSON.stringify({ type: "snapshot", resetFaults: true, delta: full }));
+            client.send(JSON.stringify({ type: "snapshot", resetFaults: true, resetGeneration, delta: full }));
           }
         }
+      } else if (msg.type === "resync") {
+        cursor.nodes.clear();
+        cursor.links.clear();
+        const full = diffDelta(seq, topo.nodes, topo.links, cursor);
+        ws.send(JSON.stringify({ type: "snapshot", resetGeneration, delta: full }));
       }
     } catch {
       // Ignore malformed client frames.
