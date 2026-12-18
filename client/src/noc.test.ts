@@ -133,4 +133,34 @@ describe("Ring-buffer telemetry & DVR Time-Travel", () => {
     expect(useGraphStore.getState().edgeRenderMode).toBe("canvas");
   });
 
+
+  it("keeps paused replay frame stable across overflow resyncs and clears faults on same-gen restart", () => {
+    const s = useGraphStore.getState();
+    for (let seq = 1; seq <= 60; seq++) {
+      s.applyDelta({ seq, nodesUpsert: [{ ...mkNode("core-0", "router", "healthy"), load: (seq % 10) / 10, updatedAt: seq * 1000 }] });
+    }
+    s.setPaused(true);
+    s.toggleBlastFault("core-2");
+    const viewedBefore = useGraphStore.getState().timeline[59];
+    // Overflow snapshot while paused advances live state without shifting replayIndex 59
+    s.replaceSnapshot(
+      { seq: 75, nodesUpsert: [{ ...mkNode("core-0", "router", "down"), load: 0.99 }] },
+      false,
+      0
+    );
+    const mid = useGraphStore.getState();
+    expect(mid.replayIndex).toBe(59);
+    expect(mid.timeline[59]?.seq).toBe(viewedBefore?.seq);
+    expect(mid.lastSeq).toBe(75);
+    expect(mid.blastFaultIds).toEqual(["core-2"]);
+
+    // Server restart at seq 0 with same resetGeneration=0 clears stale blastFaultIds
+    s.replaceSnapshot(
+      { seq: 0, nodesUpsert: [mkNode("core-0", "router", "healthy")] },
+      false,
+      0
+    );
+    expect(useGraphStore.getState().blastFaultIds).toEqual([]);
+  });
+
 });

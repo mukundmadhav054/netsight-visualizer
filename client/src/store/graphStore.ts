@@ -415,32 +415,35 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         }
       }
 
-      const hasIncident =
-        Object.values(nodes).some((n) => n.status !== "healthy") ||
-        Object.values(links).some((l) => l.status === "down");
-      const frame: TimelineFrame = {
-        seq: delta.seq,
-        ts: Date.now(),
-        hasIncident,
-        nodes,
-        links
-      };
+      const keepPausedTimeline = s.isPaused && s.replayIndex !== null && !shouldResetHistory;
       let timeline = baseTimeline;
-      const lastFrame = timeline[timeline.length - 1];
-      if (lastFrame && lastFrame.seq === frame.seq) {
-        timeline = [...timeline.slice(0, -1), frame];
-      } else {
-        timeline =
-          timeline.length >= MAX_TIMELINE_FRAMES
-            ? [...timeline.slice(1), frame]
-            : [...timeline, frame];
+      if (!keepPausedTimeline) {
+        const hasIncident =
+          Object.values(nodes).some((n) => n.status !== "healthy") ||
+          Object.values(links).some((l) => l.status === "down");
+        const frame: TimelineFrame = {
+          seq: delta.seq,
+          ts: Date.now(),
+          hasIncident,
+          nodes,
+          links
+        };
+        const lastFrame = timeline[timeline.length - 1];
+        if (lastFrame && lastFrame.seq === frame.seq) {
+          timeline = [...timeline.slice(0, -1), frame];
+        } else {
+          timeline =
+            timeline.length >= MAX_TIMELINE_FRAMES
+              ? [...timeline.slice(1), frame]
+              : [...timeline, frame];
+        }
       }
 
       const generationChanged =
         resetGeneration !== undefined &&
         s.resetGeneration !== null &&
         resetGeneration !== s.resetGeneration;
-      const clearFaults = resetFaults || generationChanged;
+      const clearFaults = resetFaults || generationChanged || seqRegressed;
       const nextReplayIndex = shouldResetHistory
         ? s.isPaused
           ? Math.max(0, timeline.length - 1)
