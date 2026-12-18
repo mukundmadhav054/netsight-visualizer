@@ -30,7 +30,10 @@ export default function CommandPalette() {
         if (focusables.length > 0) {
           const first = focusables[0]!;
           const last = focusables[focusables.length - 1]!;
-          if (e.shiftKey && document.activeElement === first) {
+          if (!dialogRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          } else if (e.shiftKey && document.activeElement === first) {
             e.preventDefault();
             last.focus();
           } else if (!e.shiftKey && document.activeElement === last) {
